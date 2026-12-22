@@ -48,3 +48,26 @@ Trace IDs connect HTTP spans and SQL calls. Business correlation IDs connect an 
 Accounts have generated UUIDs. The username remains a unique login and the v1 customer_id remains the username at purchase time. Never authorize by that historical label. Account UUIDs scope order access, pagination, JWT subjects and replay keys. New API history rows store the actor UUID alongside the name at the time. Scheduler events and legacy history have no actor UUID.
 
 For an existing installation, back up the database and stop the API and worker before upgrading. The migration backfills ownership and replay keys and rebuilds indexes under table locks. Restart with the matching code and sign in again. Old tokens and cursors are invalid. Rollback restores username-based ownership using current names and drops the new IDs. It cannot recover those IDs on a subsequent upgrade. A rollback after account renames requires rotating the token secret and invalidating old replay entries before reopening traffic.
+
+## 8. Relational model
+
+```mermaid
+erDiagram
+    ACCOUNTS ||--o{ ORDERS : owns
+    ACCOUNTS ||--o{ IDEMPOTENCY : scopes
+    ACCOUNTS o|--o{ ORDER_HISTORY : acts
+    ORDERS ||--|{ ORDER_ITEMS : contains
+    PRODUCTS ||--o{ ORDER_ITEMS : supplies
+    ORDERS ||--|{ ORDER_HISTORY : records
+```
+
+| Table | Keys and invariants |
+|---|---|
+| accounts | UUID primary key, unique username. Renames preserve ownership. |
+| products | Product ID and active catalogue price. |
+| orders | UUID primary key, owner_id references accounts.id. customer_id preserves the original display label. |
+| order_items | Composite key (order_id, product_id) prevents duplicate lines. unit_price snapshots the purchase price. |
+| order_history | Unique (order_id, status) enforces one event per state. actor_id is optional for scheduler and legacy events. |
+| idempotency | Composite key (caller, operation, key). The caller UUID scopes the saved receipt independently of the username. |
+
+The application creates the initial history event and all lines in the same transaction as the order. See the [schema definitions](../../src/order_processing/infrastructure/tables.py) and [operational queries](../operations.md).
