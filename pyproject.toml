@@ -4,12 +4,29 @@ version = "0.1.0"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "alembic>=1.16,<2",
+    "apscheduler>=3.11,<4",
+    "argon2-cffi>=25.1.0",
+    "fastapi>=0.168.4",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.2",
+    "opentelemetry-instrumentation-fastapi>=0.67b2",
+    "opentelemetry-instrumentation-sqlalchemy>=0.67b2",
+    "opentelemetry-sdk>=1.46.2",
+    "prometheus-client>=0.27.0",
     "psycopg[binary]>=3.2,<4",
+    "pyjwt>=2.15.1",
+    "python-multipart>=0.0.37",
     "sqlalchemy[asyncio]>=2.0,<2.1",
+    "uvicorn>=0.58.0",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8,<10", "ruff>=0.11,<1", "mypy>=1.15,<2"]
+dev = [
+    "pytest>=8,<10",
+    "ruff>=0.11,<1",
+    "mypy>=1.15,<2",
+    "httpx>=0.29.0",
+    "pyyaml>=6.0.5",
+]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
