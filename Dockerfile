@@ -8,4 +8,5 @@ COPY alembic.ini .
 COPY migrations migrations
 COPY src src
 USER orders
-CMD ["uvicorn","order_processing.main:create_app","--factory","--host","0.0.0.0","--port","8000","--no-access-log"]
+ENV API_HOST=0.0.0.0
+CMD ["python","-m","order_processing"]

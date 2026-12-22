@@ -14,6 +14,7 @@ x-runtime: &runtime
       condition: service_completed_successfully
   environment:
     <<: *settings
+    DATABASE_URL: postgresql+psycopg://orders_app:${RUNTIME_PASSWORD:?run setup}@db:5432/orders
     METRICS_PORT: "9100"
     OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
   restart: unless-stopped
@@ -39,10 +40,11 @@ services:
         condition: service_healthy
     environment:
       <<: *settings
+      RUNTIME_PASSWORD: ${RUNTIME_PASSWORD:?run setup}
       ALICE_PASSWORD: ${ALICE_PASSWORD:?run setup}
       BOB_PASSWORD: ${BOB_PASSWORD:?run setup}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?run setup}
-    command: ["sh","-ec","alembic upgrade head && python -m order_processing.auth"]
+    command: ["sh","-ec","alembic upgrade head && python -m order_processing.bootstrap"]
   api:
     <<: *runtime
     ports: ["127.0.0.1:8000:8000"]
@@ -68,7 +70,7 @@ services:
     profiles: [observability]
     ports: ["127.0.0.1:3000:3000"]
     environment:
-      GF_SECURITY_ADMIN_PASSWORD: ${ADMIN_PASSWORD:?run setup}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:?run setup}
     volumes:
       - ./monitoring/datasources.yaml:/etc/grafana/provisioning/datasources/orders.yaml:ro
       - ./monitoring/dashboards.yaml:/etc/grafana/provisioning/dashboards/orders.yaml:ro
