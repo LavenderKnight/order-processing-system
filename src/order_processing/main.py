@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 import time
@@ -91,6 +92,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(RequestValidationError)
     async def invalid(request: Request, exc: RequestValidationError) -> JSONResponse:
         issue = exc.errors()[0]
+        if (
+            issue["loc"][0] == "header"
+            and issue["loc"][-1].lower() == "idempotency-key"
+        ):
+            return error(400, "INVALID_KEY", "Idempotency-Key is required")
         return error(
             422, "VALIDATION", ".".join(map(str, issue["loc"])) + " " + issue["msg"]
         )
@@ -116,23 +122,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     path = prefix + "/orders"
     bearer = OAuth2PasswordBearer(tokenUrl=prefix + "/token")
 
+    password_slots = asyncio.Semaphore(4)
+
     @app.post(prefix + "/token")
     async def token(
         form: Annotated[OAuth2PasswordRequestForm, Depends()],
     ) -> dict[str, str]:
-        return {
-            "access_token": await login(
-                db, form.username, form.password, config.secret
-            ),
-            "token_type": "bearer",
-        }
+        async with password_slots:
+            access_token = await login(db, form.username, form.password, config.secret)
+        return {"access_token": access_token, "token_type": "bearer"}
 
     async def caller(token: Annotated[str, Depends(bearer)]) -> Actor:
         return await authenticate(db, token, config.secret)
 
     def required_key(
         request: Request,
-        key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+        key: Annotated[str, Header(alias="Idempotency-Key")],
     ) -> str:
         if (
             not key

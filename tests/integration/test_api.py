@@ -1,5 +1,7 @@
 import asyncio
 import os
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -7,6 +9,7 @@ import httpx
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from order_processing.auth import hasher
 from order_processing.config import Settings
@@ -22,15 +25,38 @@ BODY = {
 }
 
 
-def test_order_workflow() -> None:
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def anyio_backend() -> tuple[str, dict[str, object]]:
+    return ("asyncio", {"loop_factory": asyncio.SelectorEventLoop})
+
+
+@dataclass
+class Session:
+    client: httpx.AsyncClient
+    db: AsyncEngine
+    alice: dict[str, str]
+    bob: dict[str, str]
+    admin: dict[str, str]
+    owner: str
+
+    async def create(self, key: str) -> httpx.Response:
+        r = await self.client.post(BASE, json=BODY, headers=headers(self.alice, key))
+        assert r.status_code == 201, r.text
+        return r
+
+
+def headers(auth: dict[str, str], key: str) -> dict[str, str]:
+    return {**auth, "Idempotency-Key": key}
+
+
+@pytest.fixture
+async def api() -> AsyncIterator[Session]:
     url = os.getenv("TEST_DATABASE_URL")
     if not url:
         pytest.skip("Set TEST_DATABASE_URL to an isolated migrated PostgreSQL database")
-    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
-        runner.run(workflow(url))
-
-
-async def workflow(url: str) -> None:
     app = create_app(Settings(url, "x" * 40))
     db = app.state.db
     password = uuid4().hex
@@ -61,130 +87,181 @@ async def workflow(url: str) -> None:
 
             alice, bob, admin = [await credentials(name) for name in names]
 
-            def headers(auth: dict[str, str], key: str) -> dict[str, str]:
-                return {**auth, "Idempotency-Key": key}
+            yield Session(client, db, alice, bob, admin, names[0])
 
-            assert (
-                await client.post(BASE, headers=alice, json=BODY)
-            ).status_code == 400
-            for bad in (
-                [],
-                BODY["items"] * 2,
-                [{"product_id": "X", "quantity": True}],
-                [{"product_id": "X", "quantity": 0}],
-                [{"product_id": "PROD-001", "quantity": 1, "unit_price": "1"}],
-                [{"product_id": "UNKNOWN", "quantity": 1}],
-            ):
-                assert (
-                    await client.post(
-                        BASE, headers=headers(alice, "create"), json={"items": bad}
-                    )
-                ).status_code == 422
 
-            async def create(key: str) -> httpx.Response:
-                response = await client.post(
-                    BASE, json=BODY, headers=headers(alice, key)
-                )
-                assert response.status_code == 201, response.text
-                return response
-
-            copies = await asyncio.gather(*(create("create") for _ in range(6)))
-            assert sum("Idempotency-Replayed" in r.headers for r in copies) == 5
-            assert all(r.json() == copies[0].json() for r in copies)
-            order = copies[0].json()
-            assert order["total_amount"] == "2298.98"
-            path = BASE + "/" + order["id"]
-            assert (await client.get(path, headers=bob)).status_code == 404
-            assert (await client.get(path + "/history", headers=bob)).status_code == 404
-            assert (
-                await client.post(path + "/cancel", headers=headers(bob, "cancel"))
-            ).status_code == 404
-            assert (
-                await client.post(
-                    BASE,
-                    json={"items": BODY["items"][:1]},
-                    headers=headers(alice, "create"),
-                )
-            ).status_code == 409
-
-            async def update(
-                status: str, key: str, auth: dict[str, str] | None = None
-            ) -> httpx.Response:
-                return await client.patch(
-                    path + "/status",
-                    headers=headers(auth or admin, key),
-                    json={"status": status},
-                )
-
-            assert (await update("PROCESSING", "a", alice)).status_code == 403
-            assert (await update("SHIPPED", "a")).status_code == 409
-            processing = await update("PROCESSING", "a")
-            assert processing.status_code == 200, processing.text
-            assert (await update("PROCESSING", "repeat")).json() == processing.json()
-            assert (await update("SHIPPED", "b")).status_code == 200
-            assert (await update("PROCESSING", "a")).json() == processing.json()
-            assert (await update("DELIVERED", "c")).status_code == 200
-            assert (
-                await client.post(path + "/cancel", headers=headers(alice, "late"))
-            ).status_code == 409
-            events = (await client.get(path + "/history", headers=admin)).json()
-            assert [e["status"] for e in events] == [
-                "PENDING",
-                "PROCESSING",
-                "SHIPPED",
-                "DELIVERED",
-            ]
-            assert events[1]["correlation_id"] == processing.headers["X-Correlation-ID"]
-            second = (await create("second")).headers["Location"]
-            cancelled = await asyncio.gather(
-                *(
-                    client.post(second + "/cancel", headers=headers(alice, k))
-                    for k in ["x", "y"]
-                )
+async def test_creation(api: Session) -> None:
+    client = api.client
+    alice = api.alice
+    bob = api.bob
+    assert (await client.post(BASE, headers=alice, json=BODY)).status_code == 400
+    for bad in (
+        [],
+        BODY["items"] * 2,
+        [{"product_id": "X", "quantity": True}],
+        [{"product_id": "X", "quantity": 0}],
+        [{"product_id": "PROD-001", "quantity": 1, "unit_price": "1"}],
+        [{"product_id": "UNKNOWN", "quantity": 1}],
+    ):
+        assert (
+            await client.post(
+                BASE, headers=headers(alice, "create"), json={"items": bad}
             )
-            assert cancelled[0].json() == cancelled[1].json()
-            assert cancelled[0].json()["status"] == "CANCELLED"
-            page = (await client.get(BASE + "?limit=1", headers=alice)).json()
-            cursor = page["next_cursor"]
-            assert cursor
+        ).status_code == 422
+
+    copies = await asyncio.gather(*(api.create("create") for _ in range(6)))
+    assert sum("Idempotency-Replayed" in r.headers for r in copies) == 5
+    assert all(r.json() == copies[0].json() for r in copies)
+    order = copies[0].json()
+    assert order["total_amount"] == "2298.98"
+    path = BASE + "/" + order["id"]
+    assert (await client.get(path, headers=bob)).status_code == 404
+    assert (await client.get(path + "/history", headers=bob)).status_code == 404
+    assert (
+        await client.post(path + "/cancel", headers=headers(bob, "cancel"))
+    ).status_code == 404
+    assert (
+        await client.post(
+            BASE,
+            json={"items": BODY["items"][:1]},
+            headers=headers(alice, "create"),
+        )
+    ).status_code == 409
+
+    other = await client.post(BASE, json=BODY, headers=headers(bob, "create"))
+    assert other.status_code == 201 and other.json()["id"] != order["id"]
+    assert len((await client.get(BASE, headers=alice)).json()["items"]) == 1
+
+
+async def test_retention(api: Session) -> None:
+    db = api.db
+    first = await api.create("expired")
+    async with db.begin() as conn:
+        await conn.execute(
+            text(
+                "UPDATE idempotency SET expires_at=now()-interval '1 day' WHERE caller=:n"
+            ),
+            {"n": api.owner},
+        )
+    assert (await api.create("expired")).json()["id"] != first.json()["id"]
+
+
+async def test_scheduler(api: Session) -> None:
+    db = api.db
+    client = api.client
+    alice = api.alice
+    pending = [(await api.create(str(i))).headers["Location"] for i in range(5)]
+    await sweep(db, 2, datetime.now(UTC) - timedelta(days=1))
+    assert (
+        len((await client.get(BASE + "?status=PENDING", headers=alice)).json()["items"])
+        == 5
+    )
+    race, _, _ = await asyncio.gather(
+        client.post(pending[0] + "/cancel", headers=headers(alice, "race")),
+        sweep(db, 2),
+        sweep(db, 2),
+    )
+    assert race.status_code in (200, 409)
+    await sweep(db, 2)
+    for i, url_path in enumerate(pending):
+        audit = (await client.get(url_path + "/history", headers=alice)).json()
+        assert len(audit) == 2
+        if i == 0 and race.status_code == 200:
+            assert audit[-1]["status"] == "CANCELLED"
+        else:
             assert (
-                await client.get(BASE, params={"cursor": cursor}, headers=alice)
-            ).json()["items"] == [(await client.get(path, headers=alice)).json()]
-            for params, who in [
-                ({"cursor": cursor}, bob),
-                ({"cursor": cursor, "status": "PENDING"}, alice),
-                ({"cursor": "invalid"}, alice),
-            ]:
-                assert (
-                    await client.get(BASE, params=params, headers=who)
-                ).status_code == 400
-            pending = [(await create(str(i))).headers["Location"] for i in range(5)]
-            await sweep(db, 2, datetime.now(UTC) - timedelta(days=1))
-            assert (
-                len(
-                    (await client.get(BASE + "?status=PENDING", headers=alice)).json()[
-                        "items"
-                    ]
-                )
-                == 5
+                audit[-1]["status"] == "PROCESSING"
+                and audit[-1]["source"] == "SCHEDULER"
             )
-            race, _, _ = await asyncio.gather(
-                client.post(pending[0] + "/cancel", headers=headers(alice, "race")),
-                sweep(db, 2),
-                sweep(db, 2),
-            )
-            assert race.status_code in (200, 409)
-            await sweep(db, 2)
-            for i, url_path in enumerate(pending):
-                audit = (await client.get(url_path + "/history", headers=alice)).json()
-                assert len(audit) == 2
-                if i == 0 and race.status_code == 200:
-                    assert audit[-1]["status"] == "CANCELLED"
-                else:
-                    assert (
-                        audit[-1]["status"] == "PROCESSING"
-                        and audit[-1]["source"] == "SCHEDULER"
-                    )
-            with pytest.raises(DBAPIError, match="append-only"):
-                async with db.begin() as conn:
-                    await conn.execute(text("DELETE FROM order_history WHERE false"))
+
+
+async def test_pagination(api: Session) -> None:
+    client = api.client
+    alice = api.alice
+    bob = api.bob
+    path = (await api.create("initial")).headers["Location"]
+    second = (await api.create("second")).headers["Location"]
+    cancelled = await asyncio.gather(
+        *(
+            client.post(second + "/cancel", headers=headers(alice, k))
+            for k in ["x", "y"]
+        )
+    )
+    assert cancelled[0].json() == cancelled[1].json()
+    assert cancelled[0].json()["status"] == "CANCELLED"
+    page = (await client.get(BASE + "?limit=1", headers=alice)).json()
+    cursor = page["next_cursor"]
+    assert cursor
+    assert (await client.get(BASE, params={"cursor": cursor}, headers=alice)).json()[
+        "items"
+    ] == [(await client.get(path, headers=alice)).json()]
+    for params, who in [
+        ({"cursor": cursor}, bob),
+        ({"cursor": cursor, "status": "PENDING"}, alice),
+        ({"cursor": "invalid"}, alice),
+    ]:
+        assert (await client.get(BASE, params=params, headers=who)).status_code == 400
+
+
+async def test_lifecycle(api: Session) -> None:
+    client = api.client
+    alice = api.alice
+    admin = api.admin
+    db = api.db
+    path = (await api.create("initial")).headers["Location"]
+
+    async def update(
+        status: str, key: str, auth: dict[str, str] | None = None
+    ) -> httpx.Response:
+        return await client.patch(
+            path + "/status",
+            headers=headers(auth or admin, key),
+            json={"status": status},
+        )
+
+    assert (await update("PROCESSING", "a", alice)).status_code == 403
+    assert (await update("SHIPPED", "a")).status_code == 409
+    processing = await update("PROCESSING", "a")
+    assert processing.status_code == 200, processing.text
+    assert (await update("PROCESSING", "repeat")).json() == processing.json()
+    assert (await update("SHIPPED", "b")).status_code == 200
+    assert (await update("PROCESSING", "a")).json() == processing.json()
+    assert (await update("DELIVERED", "c")).status_code == 200
+    assert (
+        await client.post(path + "/cancel", headers=headers(alice, "late"))
+    ).status_code == 409
+    events = (await client.get(path + "/history", headers=admin)).json()
+    assert [e["status"] for e in events] == [
+        "PENDING",
+        "PROCESSING",
+        "SHIPPED",
+        "DELIVERED",
+    ]
+    assert events[1]["correlation_id"] == processing.headers["X-Correlation-ID"]
+    with pytest.raises(DBAPIError, match="append-only"):
+        async with db.begin() as conn:
+            await conn.execute(text("DELETE FROM order_history WHERE false"))
+
+
+async def test_price_snapshot_and_inactive_product(api: Session) -> None:
+    sku = uuid4().hex
+    async with api.db.begin() as conn:
+        await conn.execute(
+            text("INSERT INTO products(id,name,unit_price) VALUES(:sku,'Test',3.14)"),
+            {"sku": sku},
+        )
+    body = {"items": [{"product_id": sku, "quantity": 2}]}
+    order = await api.client.post(
+        BASE, json=body, headers=headers(api.alice, "snapshot")
+    )
+    async with api.db.begin() as conn:
+        await conn.execute(
+            text("UPDATE products SET unit_price=42,active=false WHERE id=:sku"),
+            {"sku": sku},
+        )
+    result = await api.client.get(order.headers["Location"], headers=api.alice)
+    assert result.json()["total_amount"] == "6.28"
+    invalid = await api.client.post(
+        BASE, json=body, headers=headers(api.alice, "inactive")
+    )
+    assert invalid.status_code == 422

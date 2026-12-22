@@ -38,15 +38,9 @@ async def sweep(db: AsyncEngine, size: int, cutoff: datetime | None = None) -> i
     target = advance(OrderStatus.PENDING, OrderStatus.PROCESSING)
     with trace.get_tracer(__name__).start_as_current_span("orders.sweep"):
         try:
-            async with db.begin() as conn:
-                if cutoff is None:
-                    cutoff = await conn.scalar(text("SELECT now()"))
-                await conn.execute(
-                    text("""DELETE FROM idempotency WHERE (caller,operation,key) IN
-                    (SELECT caller,operation,key FROM idempotency WHERE expires_at<=now()
-                     ORDER BY expires_at LIMIT :size FOR UPDATE SKIP LOCKED)"""),
-                    {"size": size},
-                )
+            if cutoff is None:
+                async with db.connect() as conn:
+                    cutoff = (await conn.execute(text("SELECT now()"))).scalar_one()
             while True:
                 async with db.begin() as conn:
                     result = await conn.execute(
@@ -63,6 +57,18 @@ async def sweep(db: AsyncEngine, size: int, cutoff: datetime | None = None) -> i
                 metrics.changes.labels(target).inc(moved)
                 if moved < size:
                     break
+            while True:
+                async with db.begin() as conn:
+                    expired = await conn.execute(
+                        text("""
+                        DELETE FROM idempotency WHERE (caller,operation,key) IN
+                        (SELECT caller,operation,key FROM idempotency WHERE expires_at<=:cutoff
+                         ORDER BY expires_at LIMIT :size FOR UPDATE SKIP LOCKED)
+                        RETURNING 1"""),
+                        {"cutoff": cutoff, "size": size},
+                    )
+                    if len(expired.all()) < size:
+                        break
             async with db.connect() as conn:
                 metrics.backlog.set(
                     (
