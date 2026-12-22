@@ -14,7 +14,7 @@ docker compose up -d --build --wait
 python scripts/demo.py
 ```
 
-Use `python3` where needed. Setup generates private random local credentials in an ignored `.env` and preserves existing files. **Omit --demo for the required 300-second schedule.** Demo mode uses 15 seconds. To change an existing setup, edit ORDER_PROCESSING_INTERVAL_SECONDS and rerun Compose.
+Use `python3` where needed. Setup generates private random local credentials in an ignored `.env` and preserves existing files. **Omit --demo to use the default five-minute schedule.** Demo mode uses 15 seconds. To change an existing setup, edit ORDER_PROCESSING_INTERVAL_SECONDS and rerun Compose.
 
 The demo logs in, cancels a pending order, submits a second order twice with the same key, checks its INR 2,298.98 total, waits for the actual worker, verifies a late cancellation fails, then ships and delivers it. The last two lines should be:
 
@@ -70,7 +70,7 @@ flowchart LR
   Monitoring --> Grafana
 ```
 
-The [service](src/order_processing/service.py) owns transaction boundaries, [repository](src/order_processing/infrastructure/repository.py) owns common queries and the [domain](src/order_processing/domain/orders.py) has no web or database dependencies. The [worker](src/order_processing/worker.py) uses short set-based transactions. [Design decisions and failure modes](docs/decisions/architecture.md) explain concurrency, scheduling and trade-offs. [AI collaboration record](docs/ai-usage.md) describes actual corrections.
+The [service](src/order_processing/service.py) owns transaction boundaries, [repository](src/order_processing/infrastructure/repository.py) owns common queries and the [domain](src/order_processing/domain/orders.py) has no web or database dependencies. The [worker](src/order_processing/worker.py) uses short set-based transactions. [Design decisions and failure modes](docs/decisions/architecture.md) explain concurrency, scheduling and trade-offs.
 
 ## Configuration
 
@@ -131,4 +131,4 @@ Use a separate terminal for the demo. The [CI workflow](.github/workflows/ci.yml
 
 ## Boundaries
 
-This is a local evaluation deployment. It excludes inventory reservations, payments, shipping integrations, registration and refunds. The demo uses local credentials and 30-minute bearer tokens. External deployment would require managed identity and secret rotation, TLS, rate and body limits, durable monitoring, backups and measured capacity targets. Compose publishes one API port. Scaling API replicas requires an ingress or load balancer. Workers can share the database. No throughput target is claimed.
+The Compose configuration targets local development. The service excludes inventory reservations, payments, shipping integrations, registration and refunds. The demo uses local credentials and 30-minute bearer tokens. External deployment would require managed identity and secret rotation, TLS, rate and body limits, durable monitoring, backups and measured capacity targets. Compose publishes one API port. Scaling API replicas requires an ingress or load balancer. Workers can share the database. No throughput target is claimed.
