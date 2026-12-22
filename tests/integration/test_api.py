@@ -265,3 +265,45 @@ async def test_price_snapshot_and_inactive_product(api: Session) -> None:
         BASE, json=body, headers=headers(api.alice, "inactive")
     )
     assert invalid.status_code == 422
+
+
+async def test_api_contract(api: Session) -> None:
+    document = (await api.client.get("/openapi.json")).json()
+    for suffix, method in [
+        ("", "post"),
+        ("/{oid}/cancel", "post"),
+        ("/{oid}/status", "patch"),
+    ]:
+        params = document["paths"][BASE + suffix][method]["parameters"]
+        assert any(p["name"] == "Idempotency-Key" and p["required"] for p in params)
+    assert (
+        await api.client.get(BASE, headers={"Authorization": "Bearer invalid"})
+    ).status_code == 401
+    assert (
+        await api.client.get(BASE + "?limit=101", headers=api.admin)
+    ).status_code == 422
+    assert (
+        await api.client.get(BASE + "?status=UNKNOWN", headers=api.admin)
+    ).status_code == 422
+    assert (
+        await api.client.get(BASE + "/" + str(uuid4()), headers=api.admin)
+    ).status_code == 404
+    assert (
+        await api.client.post(BASE, headers=headers(api.alice, "bad key"), json=BODY)
+    ).status_code == 400
+
+
+async def test_locked_row_recovers_on_next_sweep(api: Session) -> None:
+    order = (await api.create("lock")).json()
+    async with api.db.begin() as conn:
+        await conn.execute(
+            text("SELECT id FROM orders WHERE id=:id FOR UPDATE"), {"id": order["id"]}
+        )
+        await asyncio.wait_for(sweep(api.db, 2), timeout=5)
+        assert (
+            await api.client.get(BASE + "/" + order["id"], headers=api.alice)
+        ).json()["status"] == "PENDING"
+    await sweep(api.db, 2)
+    assert (await api.client.get(BASE + "/" + order["id"], headers=api.alice)).json()[
+        "status"
+    ] == "PROCESSING"
