@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 5s
+scrape_configs:
+  - job_name: orders
+    dns_sd_configs:
+      - names: [api, worker]
+        type: A
+        port: 9100
+        refresh_interval: 10s

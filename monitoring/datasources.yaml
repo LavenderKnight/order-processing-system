@@ -1,0 +1,13 @@
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    type: prometheus
+    uid: orders-prom
+    url: http://prometheus:9090
+    access: proxy
+    isDefault: true
+  - name: Tempo
+    type: tempo
+    uid: orders-tempo
+    url: http://tempo:3200
+    access: proxy

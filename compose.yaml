@@ -1,0 +1,77 @@
+x-app: &app
+  build: .
+  image: order-processing:local
+x-settings: &settings
+  DATABASE_URL: postgresql+psycopg://orders:${POSTGRES_PASSWORD:?run setup}@db:5432/orders
+  JWT_SECRET: ${JWT_SECRET:?run setup}
+  REPLAY_HOURS: ${REPLAY_HOURS:-24}
+  BATCH_SIZE: ${BATCH_SIZE:-500}
+  ORDER_PROCESSING_INTERVAL_SECONDS: ${ORDER_PROCESSING_INTERVAL_SECONDS:-300}
+x-runtime: &runtime
+  <<: *app
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+  environment:
+    <<: *settings
+    METRICS_PORT: "9100"
+    OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+  restart: unless-stopped
+  stop_grace_period: 40s
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: orders
+      POSTGRES_USER: orders
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run setup}
+    volumes: [data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orders -d orders"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  migrate:
+    <<: *app
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *settings
+      ALICE_PASSWORD: ${ALICE_PASSWORD:?run setup}
+      BOB_PASSWORD: ${BOB_PASSWORD:?run setup}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?run setup}
+    command: ["sh","-ec","alembic upgrade head && python -m order_processing.auth"]
+  api:
+    <<: *runtime
+    ports: ["127.0.0.1:8000:8000"]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready',timeout=4)"]
+      interval: 10s
+      timeout: 6s
+      retries: 6
+  worker:
+    <<: *runtime
+    command: ["python","-m","order_processing.worker"]
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: [observability]
+    volumes: ["./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+  tempo:
+    image: grafana/tempo:2.8.2
+    profiles: [observability]
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes: ["./monitoring/tempo.yaml:/etc/tempo.yaml:ro"]
+  grafana:
+    image: grafana/grafana:12.1.1
+    profiles: [observability]
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${ADMIN_PASSWORD:?run setup}
+    volumes:
+      - ./monitoring/datasources.yaml:/etc/grafana/provisioning/datasources/orders.yaml:ro
+      - ./monitoring/dashboards.yaml:/etc/grafana/provisioning/dashboards/orders.yaml:ro
+      - ./monitoring/orders.json:/etc/orders/orders.json:ro
+volumes:
+  data:

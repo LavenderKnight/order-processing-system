@@ -1,0 +1,201 @@
+{
+  "title": "Order processing",
+  "uid": "orders",
+  "schemaVersion": 39,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Requests / second",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "uid": "orders-prom",
+        "type": "prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(orders_http_seconds_count[1m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "HTTP p95 (seconds)",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "uid": "orders-prom",
+        "type": "prometheus"
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95,sum by(le)(rate(orders_http_seconds_bucket[1m])))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "HTTP errors / second",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "uid": "orders-prom",
+        "type": "prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(orders_http_seconds_count{status=~\"[45]..\"}[1m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Transitions by status",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "uid": "orders-prom",
+        "type": "prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum by(status)(orders_changes_total)",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Pending at last sweep",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 8,
+        "y": 8,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "uid": "orders-prom",
+        "type": "prometheus"
+      },
+      "targets": [
+        {
+          "expr": "max(orders_pending)",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Replays",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 16,
+        "y": 8,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "uid": "orders-prom",
+        "type": "prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum(orders_replays_total)",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Sweep failures",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "uid": "orders-prom",
+        "type": "prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum(orders_sweep_failures_total)",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Last successful sweep age (seconds)",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 8,
+        "y": 16,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "uid": "orders-prom",
+        "type": "prometheus"
+      },
+      "targets": [
+        {
+          "expr": "time()-max(orders_last_sweep_timestamp)",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Sweep duration (mean seconds)",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 16,
+        "y": 16,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "uid": "orders-prom",
+        "type": "prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(orders_sweep_seconds_sum[10m])) / sum(rate(orders_sweep_seconds_count[10m]))",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}
