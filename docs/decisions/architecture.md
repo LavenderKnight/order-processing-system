@@ -42,3 +42,9 @@ Budget up to ten connections per process (eight pooled plus two overflow), with 
 Customer identity comes from a verified bearer token. Roles are loaded per request. Ownership is part of the lookup itself. The demo bootstrap grants the application only the table rights needed for operation. API and worker share this role for simplicity. A production deployment should further separate their permissions. Row-level security could provide an additional isolation boundary.
 
 Trace IDs connect HTTP spans and SQL calls. Business correlation IDs connect an action to its audit rows. Scheduled sweeps are independent traces because a single batch can cover many original requests. Metrics use stable labels. They are operational estimates, not accounting records.
+
+## 7. Separate identity from the receipt label
+
+Accounts have generated UUIDs. The username remains a unique login and the v1 customer_id remains the username at purchase time. Never authorize by that historical label. Account UUIDs scope order access, pagination, JWT subjects and replay keys. New API history rows store the actor UUID alongside the name at the time. Scheduler events and legacy history have no actor UUID.
+
+For an existing installation, back up the database and stop the API and worker before upgrading. The migration backfills ownership and replay keys and rebuilds indexes under table locks. Restart with the matching code and sign in again. Old tokens and cursors are invalid. Rollback restores username-based ownership using current names and drops the new IDs. It cannot recover those IDs on a subsequent upgrade. A rollback after account renames requires rotating the token secret and invalidating old replay entries before reopening traffic.

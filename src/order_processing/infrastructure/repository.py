@@ -16,7 +16,7 @@ from .tables import items, orders
 
 
 def visible(actor: Actor) -> sa.ColumnElement[bool]:
-    return sa.true() if actor.admin else orders.c.customer_id == actor.name
+    return sa.true() if actor.admin else orders.c.owner_id == actor.id
 
 
 async def find(
@@ -77,7 +77,12 @@ async def create(
     oid = uuid4()
     query = (
         orders.insert()
-        .values(id=oid, customer_id=actor.name, status=OrderStatus.PENDING)
+        .values(
+            id=oid,
+            customer_id=actor.name,
+            owner_id=actor.id,
+            status=OrderStatus.PENDING,
+        )
         .returning(*orders.c)
     )
     row = (await conn.execute(query)).mappings().one()

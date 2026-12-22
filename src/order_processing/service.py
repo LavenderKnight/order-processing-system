@@ -48,6 +48,7 @@ async def apply(
             previous_status=previous,
             status=row["status"],
             actor=actor.name,
+            actor_id=actor.id,
             source="API",
             correlation_id=correlation,
             occurred_at=row["updated_at"],
@@ -81,7 +82,7 @@ class OrderService:
         digest = hashlib.sha256(
             json.dumps(payload, sort_keys=True).encode()
         ).hexdigest()
-        identity = {"caller": actor.name, "operation": operation, "key": key}
+        identity = {"caller": actor.id, "operation": operation, "key": key}
         expires = sa.func.now() + timedelta(hours=self.settings.retention)
         async with self.db.begin() as conn:
             # A competing insert waits for the first transaction, including its response.

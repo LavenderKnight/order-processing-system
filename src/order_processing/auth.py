@@ -16,33 +16,45 @@ from .config import Settings
 from .infrastructure.tables import users
 from .schemas import Problem
 
+IDENTITY_VERSION = 2
 hasher = PasswordHasher()
 dummy = hasher.hash(os.urandom(32))
 
 
 @dataclass(frozen=True)
 class Actor:
+    id: UUID
     name: str
     admin: bool
 
     @property
     def scope(self) -> str:
-        return f"{self.name}:{self.admin}"
+        return f"{self.id}:{self.admin}"
 
 
 async def login(db: AsyncEngine, name: str, password: str, secret: str) -> str:
     async with db.connect() as conn:
-        stored = await conn.scalar(
-            select(users.c.password_hash).where(users.c.username == name)
-        )
+        account = (
+            await conn.execute(
+                select(users.c.id, users.c.password_hash).where(
+                    users.c.username == name
+                )
+            )
+        ).one_or_none()
+    stored = account.password_hash if account else dummy
     try:
-        await asyncio.to_thread(hasher.verify, stored or dummy, password)
+        await asyncio.to_thread(hasher.verify, stored, password)
     except VerifyMismatchError:
         raise Problem(401, "INVALID_LOGIN", "Invalid credentials") from None
-    if not stored:
+    if account is None:
         raise Problem(401, "INVALID_LOGIN", "Invalid credentials")
     return jwt.encode(
-        {"sub": name, "aud": "orders", "exp": int(time.time()) + 1800},
+        {
+            "sub": str(account.id),
+            "identity_version": IDENTITY_VERSION,
+            "aud": "orders",
+            "exp": int(time.time()) + 1800,
+        },
         secret,
         algorithm="HS256",
     )
@@ -50,26 +62,34 @@ async def login(db: AsyncEngine, name: str, password: str, secret: str) -> str:
 
 async def authenticate(db: AsyncEngine, token: str, secret: str) -> Actor:
     try:
-        name = jwt.decode(
+        claims = jwt.decode(
             token,
             secret,
             algorithms=["HS256"],
             audience="orders",
             options={"require": ["exp", "sub"]},
-        )["sub"]
-    except jwt.InvalidTokenError:
+        )
+        if claims.get("identity_version") != IDENTITY_VERSION:
+            raise ValueError
+        account_id = UUID(claims["sub"])
+    except (jwt.InvalidTokenError, ValueError):
         raise Problem(401, "INVALID_TOKEN", "Invalid or expired token") from None
     async with db.connect() as conn:
-        admin = await conn.scalar(select(users.c.admin).where(users.c.username == name))
-    if admin is None:
+        row = (
+            await conn.execute(
+                select(users.c.username, users.c.admin).where(users.c.id == account_id)
+            )
+        ).one_or_none()
+    if row is None:
         raise Problem(401, "INVALID_TOKEN", "Unknown account")
-    return Actor(name, admin)
+    return Actor(account_id, row.username, row.admin)
 
 
 def encode_cursor(secret: str, scope: str, created: datetime, order_id: UUID) -> str:
     return jwt.encode(
         {
             "aud": "page",
+            "identity_version": IDENTITY_VERSION,
             "scope": scope,
             "time": created.isoformat(),
             "id": str(order_id),
@@ -83,7 +103,7 @@ def encode_cursor(secret: str, scope: str, created: datetime, order_id: UUID) ->
 def decode_cursor(secret: str, scope: str, cursor: str) -> tuple[datetime, UUID]:
     try:
         data = jwt.decode(cursor, secret, algorithms=["HS256"], audience="page")
-        if data["scope"] != scope:
+        if data.get("identity_version") != IDENTITY_VERSION or data["scope"] != scope:
             raise ValueError
         return datetime.fromisoformat(data["time"]), UUID(data["id"])
     except (jwt.InvalidTokenError, KeyError, ValueError):

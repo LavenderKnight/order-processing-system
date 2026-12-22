@@ -19,7 +19,10 @@ status = sa.Enum(
 users = sa.Table(
     "accounts",
     metadata,
-    sa.Column("username", sa.String(64), primary_key=True),
+    sa.Column(
+        "id", sa.Uuid, primary_key=True, server_default=sa.func.gen_random_uuid()
+    ),
+    sa.Column("username", sa.String(64), nullable=False, unique=True),
     sa.Column("password_hash", sa.Text, nullable=False),
     sa.Column("admin", sa.Boolean, nullable=False),
 )
@@ -28,7 +31,9 @@ orders = sa.Table(
     "orders",
     metadata,
     sa.Column("id", sa.Uuid, primary_key=True),
-    sa.Column("customer_id", sa.ForeignKey("accounts.username"), nullable=False),
+    # Keep the original customer label for v1 receipts, never for authorization.
+    sa.Column("customer_id", sa.String(64), nullable=False),
+    sa.Column("owner_id", sa.ForeignKey("accounts.id"), nullable=False),
     sa.Column("status", status, nullable=False),
     sa.Column(
         "created_at",
@@ -43,7 +48,7 @@ orders = sa.Table(
         server_default=sa.func.statement_timestamp(),
     ),
 )
-for prefix in [(), ("status",), ("customer_id",), ("customer_id", "status")]:
+for prefix in [(), ("status",), ("owner_id",), ("owner_id", "status")]:
     sa.Index(
         "_".join(("ix_orders", *prefix, "page")),
         *(orders.c[k] for k in prefix),
@@ -77,6 +82,7 @@ history = sa.Table(
     sa.Column("order_id", sa.ForeignKey("orders.id"), nullable=False),
     sa.Column("previous_status", sa.String(10)),
     sa.Column("status", status, nullable=False),
+    sa.Column("actor_id", sa.ForeignKey("accounts.id")),
     sa.Column("actor", sa.String(64), nullable=False),
     sa.Column("source", sa.String(16), nullable=False),
     sa.Column("correlation_id", sa.Uuid, nullable=False),
@@ -87,7 +93,7 @@ history = sa.Table(
 replays = sa.Table(
     "idempotency",
     metadata,
-    sa.Column("caller", sa.ForeignKey("accounts.username"), primary_key=True),
+    sa.Column("caller", sa.ForeignKey("accounts.id"), primary_key=True),
     sa.Column("operation", sa.String(100), primary_key=True),
     sa.Column("key", sa.String(128), primary_key=True),
     sa.Column("digest", sa.String(64), nullable=False),

@@ -27,6 +27,16 @@ Open [Swagger UI](http://localhost:8000/docs) or [OpenAPI](http://localhost:8000
 
 Check `docker compose ps -a` and `docker compose logs migrate api worker` if startup stalls. The one-shot migrate container should exit with code 0. Stop with `docker compose down`. The database volume persists. Changing passwords in .env alone does not reset existing seeded accounts or the PostgreSQL owner. Never commit the generated file.
 
+## Upgrading an existing database
+
+Revision `f213bc8e1790` assigns account UUIDs, backfills order ownership and replay keys and rebuilds the corresponding indexes. The v1 response field `customer_id` keeps the username at purchase time. Do not use this display label to identify the current owner. New API audit rows store the actor UUID internally. Historical and scheduler rows leave it null.
+
+1. Schedule downtime for table locks and index builds. Stop all API and worker replicas with `docker compose stop api worker`. Back up the database and verify that you can restore it.
+2. With the new checkout, run `docker compose build`, then `docker compose run --rm migrate`. Confirm `docker compose run --rm migrate alembic current` shows `f213bc8e1790`. Keep the original credentials and volume.
+3. Start matching services with `docker compose up -d --wait`. Sign in again and restart pagination without old cursors. Existing successful replay records keep their original receipts.
+
+**Rollback is lossy.** A downgrade to `eaf517ce39aa` removes account and audit UUIDs and restores ownership using current usernames. Re-upgrading generates different UUIDs. Restore a backup if identity continuity matters. Before running legacy code after renames, rotate JWT_SECRET and invalidate legacy replay records under maintenance. Reconcile pending retries first because clearing keys removes deduplication.
+
 ## HTTP contract
 
 Paths below are relative to `/api/v1`. Pass the login result as `Authorization: Bearer <access_token>`. A fresh **Idempotency-Key** header is required for each distinct order mutation. Reuse the same key and body for retries. A UUID is a convenient choice.

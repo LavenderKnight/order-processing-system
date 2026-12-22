@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import httpx
+import jwt
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -16,6 +17,7 @@ from order_processing.config import Settings
 from order_processing.main import create_app
 from order_processing.worker import sweep
 
+TEST_SECRET = "x" * 40
 BASE = "/api/v1/orders"
 BODY = {
     "items": [
@@ -57,7 +59,7 @@ async def api() -> AsyncIterator[Session]:
     url = os.getenv("TEST_DATABASE_URL")
     if not url:
         pytest.skip("Set TEST_DATABASE_URL to an isolated migrated PostgreSQL database")
-    app = create_app(Settings(url, "x" * 40))
+    app = create_app(Settings(url, TEST_SECRET))
     db = app.state.db
     password = uuid4().hex
     names = [uuid4().hex for _ in range(3)]
@@ -139,7 +141,7 @@ async def test_retention(api: Session) -> None:
     async with db.begin() as conn:
         await conn.execute(
             text(
-                "UPDATE idempotency SET expires_at=now()-interval '1 day' WHERE caller=:n"
+                "UPDATE idempotency SET expires_at=now()-interval '1 day' WHERE caller=(SELECT id FROM accounts WHERE username=:n)"
             ),
             {"n": api.owner},
         )
@@ -307,3 +309,111 @@ async def test_locked_row_recovers_on_next_sweep(api: Session) -> None:
     assert (await api.client.get(BASE + "/" + order["id"], headers=api.alice)).json()[
         "status"
     ] == "PROCESSING"
+
+
+async def test_rename_and_username_reuse(api: Session) -> None:
+    older = await api.create("older")
+    receipt = await api.create("same-key")
+    page = (await api.client.get(BASE, params={"limit": 1}, headers=api.alice)).json()
+    assert page["items"] == [receipt.json()]
+    cursor = page["next_cursor"]
+    assert cursor
+    path = receipt.headers["Location"]
+    renamed = uuid4().hex
+    password = uuid4().hex
+    async with api.db.begin() as conn:
+        owner = await conn.scalar(
+            text("UPDATE accounts SET username=:new WHERE username=:old RETURNING id"),
+            {"new": renamed, "old": api.owner},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO accounts(username,password_hash,admin) VALUES(:old,:password,false)"
+            ),
+            {"old": api.owner, "password": hasher.hash(password)},
+        )
+        assert (
+            await conn.scalar(
+                text("SELECT actor_id FROM order_history WHERE order_id=:oid"),
+                {"oid": receipt.json()["id"]},
+            )
+            == owner
+        )
+    assert (await api.client.get(path, headers=api.alice)).json() == receipt.json()
+    replay = await api.create("same-key")
+    assert replay.json() == receipt.json()
+    assert replay.headers["Idempotency-Replayed"] == "true"
+    after = (
+        await api.client.get(BASE, params={"cursor": cursor}, headers=api.alice)
+    ).json()
+    assert after["items"] == [older.json()]
+    login = await api.client.post(
+        "/api/v1/token", data={"username": api.owner, "password": password}
+    )
+    replacement = {"Authorization": "Bearer " + login.json()["access_token"]}
+    assert (await api.client.get(path, headers=replacement)).status_code == 404
+    assert (await api.client.get(BASE, headers=replacement)).json()["items"] == []
+    created = await api.client.post(
+        BASE, json=BODY, headers=headers(replacement, "same-key")
+    )
+    assert created.status_code == 201 and created.json()["id"] != receipt.json()["id"]
+
+    assert (
+        await api.client.get(BASE, params={"cursor": cursor}, headers=replacement)
+    ).status_code == 400
+    assert (
+        await api.client.get(path + "/history", headers=replacement)
+    ).status_code == 404
+    assert (
+        await api.client.post(path + "/cancel", headers=headers(replacement, "cancel"))
+    ).status_code == 404
+    assert (
+        await api.client.post(path + "/cancel", headers=headers(api.alice, "cancel"))
+    ).status_code == 200
+    async with api.db.connect() as conn:
+        audit = (
+            await conn.execute(
+                text(
+                    "SELECT actor, actor_id FROM order_history WHERE order_id=:oid ORDER BY id"
+                ),
+                {"oid": receipt.json()["id"]},
+            )
+        ).all()
+        assert [(row.actor, row.actor_id) for row in audit] == [
+            (api.owner, owner),
+            (renamed, owner),
+        ]
+    await sweep(api.db, 2)
+    async with api.db.connect() as conn:
+        event = (
+            await conn.execute(
+                text(
+                    "SELECT source,actor_id FROM order_history WHERE order_id=:oid AND status='PROCESSING'"
+                ),
+                {"oid": created.json()["id"]},
+            )
+        ).one()
+        assert event == ("SCHEDULER", None)
+
+
+async def test_legacy_identity_formats_are_rejected(api: Session) -> None:
+    # Even an old username that parses as a UUID must not be treated as an account ID.
+    secret = TEST_SECRET
+    current = api.alice["Authorization"].split()[1]
+    claims = jwt.decode(current, secret, algorithms=["HS256"], audience="orders")
+    claims.pop("identity_version")
+    old = jwt.encode(claims, secret, algorithm="HS256")
+    assert (
+        await api.client.get(BASE, headers={"Authorization": "Bearer " + old})
+    ).status_code == 401
+    await api.create("first")
+    await api.create("second")
+    token = (await api.client.get(BASE, headers=api.alice, params={"limit": 1})).json()[
+        "next_cursor"
+    ]
+    page = jwt.decode(token, secret, algorithms=["HS256"], audience="page")
+    page.pop("identity_version")
+    old_cursor = jwt.encode(page, secret, algorithm="HS256")
+    assert (
+        await api.client.get(BASE, headers=api.alice, params={"cursor": old_cursor})
+    ).status_code == 400
