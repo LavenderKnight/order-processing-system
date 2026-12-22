@@ -1,6 +1,6 @@
 # Order processing system
 
-The first increment implements the order lifecycle. HTTP endpoints, persistence and the worker are still pending.
+Implemented so far: order lifecycle rules and a PostgreSQL product catalogue. Order persistence, HTTP endpoints and the worker are still pending.
 
 ## Verify locally
 
@@ -14,7 +14,7 @@ uv run ruff format --check .
 uv run mypy src tests
 ```
 
-No database or environment variables are needed for these tests.
+The unit suite runs without a database. The integration test skips unless TEST_DATABASE_URL is set.
 
 ## Lifecycle
 
@@ -23,3 +23,17 @@ Orders start in PENDING. Fulfillment advances one step at a time through PROCESS
 The [domain policy](src/order_processing/domain/orders.py) is pure. Callers must skip writes and history entries for unchanged states. A persistence adapter must also condition writes on the state it read to prevent concurrent updates from overwriting each other.
 
 [AI collaboration notes](docs/ai-usage.md)
+
+## PostgreSQL catalogue
+
+Use an empty disposable PostgreSQL 17 database. In PowerShell, replace the placeholders with your local test connection details.
+
+```powershell
+$env:DATABASE_URL = "postgresql+psycopg://USER:PASSWORD@localhost:5432/orders_test"
+$env:TEST_DATABASE_URL = $env:DATABASE_URL
+uv run alembic upgrade head
+uv run alembic check
+uv run pytest -q
+```
+
+Alembic uses a synchronous CLI connection. The integration test uses async Psycopg. The migration seeds three INR products. Prices must be positive and finite. Use a dedicated test database because the test expects the original seed prices.

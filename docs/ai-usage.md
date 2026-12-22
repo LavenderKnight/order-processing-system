@@ -9,3 +9,7 @@ An early transition table included cancellation alongside fulfillment. Reusing t
 These tests verify pure decisions only. Database races, authorization and replay after subsequent transitions require separate integration tests.
 
 Ruff caught mixed line endings in the generated Python files on Windows. Running the formatter and repeating the checks resolved the issue.
+
+## PostgreSQL catalogue
+
+The generated insert test passed at runtime but failed strict mypy because the inferred table type lacked an insert method. Switched to SQLAlchemy insert(Product). Tested the migration in both directions on disposable PostgreSQL 17.12 outside Docker.

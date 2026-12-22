@@ -1,0 +1,2 @@
+Use a PostgreSQL DATABASE_URL with the postgresql+psycopg driver.
+Run uv run alembic upgrade head before starting the application.
